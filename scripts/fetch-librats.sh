@@ -46,9 +46,8 @@ LIBDEGITX_URL="https://github.com/DEgITx/libdegitx/archive/${LIBDEGITX_COMMIT}.t
 LIBDEGITX_SHA256="8ea65c48ba8fca623fd4676445fabd8d12e8e19a59e2414976ad007ecaead0ae"
 
 # The triples build.zig looks for; keep in sync with README/AGENTS.md. riscv64
-# is not here because libdegitx (librats 4.0.0's foundation) supports x64, x86,
-# arm64 and armv7 only.
-DEFAULT_TARGETS=(x86_64-linux-gnu aarch64-linux-gnu)
+# is supported through the libdegitx patch below.
+DEFAULT_TARGETS=(x86_64-linux-gnu aarch64-linux-gnu riscv64-linux-gnu)
 targets=("$@")
 [ ${#targets[@]} -eq 0 ] && targets=("${DEFAULT_TARGETS[@]}")
 
@@ -56,7 +55,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-for tool in cmake make curl tar zig; do
+for tool in cmake make curl tar zig patch; do
     command -v "$tool" >/dev/null || {
         echo "$tool is required to build librats from source" >&2
         exit 1
@@ -89,6 +88,15 @@ degitx_dir="$tmp_dir/libdegitx-${LIBDEGITX_COMMIT}"
 # the only one that needs the extra feature; ARM's target("crc") is fine.
 sed -i 's/target("sse4\.2")/target("sse4.2,crc32")/' "$degitx_dir/src/degitx/core/crc.cpp"
 
+# libdegitx rejects any architecture but x64/x86/arm64/armv7 with a hard #error
+# in platform.hpp, but its instruction-set-specific code all has a portable
+# fallback (slicing-by-8 CRC, scalar crypto), so riscv64 is only a missing arch
+# branch: the arch macro itself, the CpuArch enum, the Linux detection (its
+# #else arm64 branch would otherwise be compiled on riscv) and an asm hint
+# (`yield` is ARM). The patch is applied for every target — it only adds a
+# branch nothing else can take.
+patch --batch -p1 -d "$degitx_dir" < "$repo_root/scripts/libdegitx-riscv64.patch"
+
 for target in "${targets[@]}"; do
     echo "Building librats $LIBRATS_VERSION for $target"
     build_dir="$tmp_dir/build-$target"
@@ -105,7 +113,9 @@ for target in "${targets[@]}"; do
     # the examples are not part of the library we vendor. Static only: the
     # binary must not need librats.so at runtime. -g0: `zig c++` emits debug info
     # by default, which turns ~8 MB of archive into ~80 MB and lands in the
-    # binary.
+    # binary. -Wno-c2y-extensions: libdegitx's encoding.cpp uses __COUNTER__,
+    # which Clang 22 (Zig 0.17.1) flags as a C2y extension under -Werror —
+    # unrelated to the target, but it fails the riscv64 build.
     cmake -S "$src_dir" -B "$build_dir" \
         -DCMAKE_SYSTEM_NAME=Linux \
         -DCMAKE_SYSTEM_PROCESSOR="${target%%-*}" \
@@ -113,7 +123,7 @@ for target in "${targets[@]}"; do
         -DCMAKE_CXX_COMPILER="$tmp_dir/cxx-$target" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS="-g0" \
-        -DCMAKE_CXX_FLAGS="-g0" \
+        -DCMAKE_CXX_FLAGS="-g0 -Wno-c2y-extensions" \
         -DRATS_VERSION_OVERRIDE="$LIBRATS_VERSION" \
         -DRATS_DEGITX_SOURCE_DIR="$degitx_dir" \
         -DRATS_BITTORRENT=ON \

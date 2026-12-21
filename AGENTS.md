@@ -35,7 +35,7 @@ background, and can mount a release named by a magnet link or described by a
     zig build run                             # build + run a node (blocks until Ctrl-C)
     zig build run -- <args>                   # pass args (run_cmd.addPassthruArgs)
     zig build test                            # unit tests (room_log + magnet_tree)
-    zig build dist                            # both -> zig-out/<triple>/rekarma (ReleaseSafe)
+    zig build dist                            # all three -> zig-out/<triple>/rekarma (ReleaseSafe)
     zig build -Dtarget=aarch64-linux-gnu      # one foreign target, host prefix
     bash install.sh                           # ant-client + both fetches (first setup)
     bash scripts/fetch-librats.sh [triple…]   # (re)fetch librats after a clone or to bump
@@ -231,9 +231,12 @@ give a sender `--wait` if the DHT needs longer than its default 90 s.
   GENERATED, gitignored, and replaced wholesale by their fetch scripts. Do not
   commit anything under `vendor/`; do not try to `!`-negate a file inside it (a
   negation cannot re-include into an ignored directory). Anything hand-written
-  lives outside it, in `src/`. The supported triples are `x86_64-linux-gnu` and
-  `aarch64-linux-gnu`: librats 4.0.0's libdegitx supports x64/x86/arm64/armv7
-  only, so riscv64 was dropped.
+  lives outside it, in `src/`. The supported triples are `x86_64-linux-gnu`,
+  `aarch64-linux-gnu` and `riscv64-linux-gnu`: librats 4.0.0's libdegitx names
+  only x64/x86/arm64/armv7, so `scripts/fetch-librats.sh` applies
+  `scripts/libdegitx-riscv64.patch` to it (arch macro, `CpuArch`, Linux
+  detection, spin hint); its CRC/SHA/crypto code has portable fallbacks, so no
+  instruction-set kernels are lost on riscv64 — only their speed.
 - **The version `--version` prints comes from the library, and it must be real.**
   A source tarball has no `.git`, so librats' CMake falls back to `1.0.0.0`;
   the fetch script passes `-DRATS_VERSION_OVERRIDE=<pin>` and then reads the
@@ -279,7 +282,7 @@ give a sender `--wait` if the DHT needs longer than its default 90 s.
 
     zig build            # must exit 0
     zig build test       # unit tests: the room file's window, the torrent tree
-    zig build dist       # two triples; run the x86_64 one, `file` the aarch64 one
+    zig build dist       # three triples; run the x86_64 one, `file` the aarch64/riscv64 ones
     zig build run -- --help    # prints the banner, the linked librats version/abi and the options
     zig build run -- --version # rekarma's version (from build.zig.zon) and the linked librats'
     zig build run -- --no-discovery -w 1 "smoke"   # a send that exits on its own in ~1 s

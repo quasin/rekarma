@@ -26,9 +26,11 @@ which `.gitignore` excludes — one directory per target triple:
     vendor/fuse3/<triple>/include/, libfuse3.a                    the mount
         (3.18.3, sha256 bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee)
 
-`<triple>` is `x86_64-linux-gnu` or `aarch64-linux-gnu`: librats 4.0.0 is built
-on libdegitx, which supports x64, x86, arm64 and armv7 only, so the riscv64
-target is gone.
+`<triple>` is `x86_64-linux-gnu`, `aarch64-linux-gnu` or `riscv64-linux-gnu`:
+librats 4.0.0 is built on libdegitx, which names only x64, x86, arm64 and armv7,
+so the fetch script applies `scripts/libdegitx-riscv64.patch` — the arch macro,
+`CpuArch` entry, Linux detection and spin hint a riscv64 build needs; libdegitx
+keeps its portable fallbacks for CRC, SHA and crypto there.
 
     bash scripts/fetch-librats.sh    # after a clone, or to re-fetch/bump
     bash scripts/fetch-fuse3.sh      # the same, for the mount library
@@ -41,10 +43,10 @@ vendored.
 Both are built by Zig's own driver (`zig cc` / `zig c++ -target <triple>`), not
 by a cross toolchain: it needs no root, and it emits objects against Zig's
 bundled libc++/glibc, which is what the final link uses. That is what lets one
-tree produce both binaries:
+tree produce all three binaries:
 
     zig build                                 # host -> zig-out/bin/rekarma
-    zig build dist                            # both -> zig-out/<triple>/rekarma
+    zig build dist                            # all three -> zig-out/<triple>/rekarma
     zig build -Dtarget=aarch64-linux-gnu
 
 Requirements: `cmake`, `make`, `curl`, `tar`, plus `meson` and `ninja` for
@@ -66,7 +68,10 @@ absent from its source tarball. The fetch script downloads libdegitx at the
 commit the 4.0.0 tag pins, builds librats against it, and vendors its headers and
 one archive per component next to `librats.a`. It also patches one Clang 22
 attribute in libdegitx's `crc.cpp` (`target("sse4.2")` no longer implies the
-`crc32` feature that `_mm_crc32_*` needs; Zig 0.17's C++ driver is Clang 22).
+`crc32` feature that `_mm_crc32_*` needs; Zig 0.17's C++ driver is Clang 22),
+and it applies the riscv64 arch patch described above (plus
+`-Wno-error=c2y-extensions`, since libdegitx's `encoding.cpp` uses `__COUNTER__`
+that Clang 22 flags as a C2y extension).
 
 Four things to know about the result:
 

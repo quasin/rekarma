@@ -77,13 +77,12 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
 
-    // `zig build dist` builds both published targets into
+    // `zig build dist` builds every published target into
     // zig-out/<triple>/rekarma in ReleaseSafe (panic messages kept, undefined
     // behaviour not exploited). Each is a separate executable, because a build
-    // graph artifact has exactly one target. riscv64 is missing because
-    // librats 4.0.0's libdegitx supports x64/x86/arm64/armv7 only.
-    const dist_targets = [_][]const u8{ "x86_64-linux-gnu", "aarch64-linux-gnu" };
-    const dist_step = b.step("dist", "Build rekarma for linux x86_64 and aarch64");
+    // graph artifact has exactly one target.
+    const dist_targets = [_][]const u8{ "x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu" };
+    const dist_step = b.step("dist", "Build rekarma for linux x86_64, aarch64 and riscv64");
     for (dist_targets) |dt| {
         const dt_target = b.resolveTargetQuery(.{ .cpu_arch = dtArch(dt), .os_tag = .linux, .abi = .gnu });
         const dt_librats_include = b.path(b.fmt("vendor/librats/{s}/include", .{dt}));
@@ -231,5 +230,6 @@ fn tripleName(b: *std.Build, r: std.Target) []const u8 {
 
 fn dtArch(triple: []const u8) std.Target.Cpu.Arch {
     if (std.mem.startsWith(u8, triple, "aarch64")) return .aarch64;
+    if (std.mem.startsWith(u8, triple, "riscv64")) return .riscv64;
     return .x86_64;
 }

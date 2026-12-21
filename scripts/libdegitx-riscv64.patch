@@ -1,0 +1,70 @@
+--- a/src/degitx/core/platform.hpp
++++ b/src/degitx/core/platform.hpp
+@@ -65,6 +65,8 @@
+ #define DEGITX_ARCH_ARM64 1
+ #elif defined(__arm__)
+ #define DEGITX_ARCH_ARM32 1
++#elif defined(__riscv) && __riscv_xlen == 64
++#define DEGITX_ARCH_RISCV64 1
+ #else
+ #error "degitx: unsupported architecture (x64, x86, arm64 and armv7 only)"
+ #endif
+@@ -81,10 +83,13 @@
+ #ifndef DEGITX_ARCH_ARM32
+ #define DEGITX_ARCH_ARM32 0
+ #endif
++#ifndef DEGITX_ARCH_RISCV64
++#define DEGITX_ARCH_RISCV64 0
++#endif
+ 
+ #define DEGITX_ARCH_X86_FAMILY (DEGITX_ARCH_X64 || DEGITX_ARCH_X86_32)
+ #define DEGITX_ARCH_ARM_FAMILY (DEGITX_ARCH_ARM64 || DEGITX_ARCH_ARM32)
+-#define DEGITX_ARCH_64BIT (DEGITX_ARCH_X64 || DEGITX_ARCH_ARM64)
++#define DEGITX_ARCH_64BIT (DEGITX_ARCH_X64 || DEGITX_ARCH_ARM64 || DEGITX_ARCH_RISCV64)
+ 
+ // Nested checks: each macro is only evaluated where it is guaranteed to exist (-Wundef).
+ #if DEGITX_ARCH_X86_32
+--- a/src/degitx/core/cpu_relax.hpp
++++ b/src/degitx/core/cpu_relax.hpp
+@@ -48,6 +48,8 @@
+     __builtin_ia32_pause();
+ #elif DEGITX_ARCH_ARM64
+     __asm__ __volatile__("isb sy" ::: "memory");
++#elif DEGITX_ARCH_RISCV64
++    __asm__ __volatile__("nop" ::: "memory");
+ #else
+     __asm__ __volatile__("yield" ::: "memory");
+ #endif
+--- a/src/degitx/sys/cpu.hpp
++++ b/src/degitx/sys/cpu.hpp
+@@ -31,7 +31,8 @@
+     x64,
+     arm64,
+     x86, // 32-bit x86
+-    arm  // 32-bit arm (ARMv7-A, or an ARMv8 core in AArch32 mode)
++    arm, // 32-bit arm (ARMv7-A, or an ARMv8 core in AArch32 mode)
++    riscv64
+ };
+ 
+ enum class CpuFeature : std::uint8_t {
+--- a/src/degitx/sys/platform/cpu_linux.cpp
++++ b/src/degitx/sys/platform/cpu_linux.cpp
+@@ -78,7 +78,7 @@
+     return std::format("/sys/devices/system/cpu/cpu{}", cpu);
+ }
+ 
+-#if DEGITX_ARCH_ARM_FAMILY
++#if DEGITX_ARCH_ARM_FAMILY || DEGITX_ARCH_RISCV64
+ std::string_view implementer_name(unsigned long code) {
+     switch (code) {
+     case 0x41:
+@@ -152,6 +152,9 @@
+     f.set(CpuFeature::sha1, has(hwcap2, 2));
+     f.set(CpuFeature::sha2, has(hwcap2, 3));
+     f.set(CpuFeature::crc32, has(hwcap2, 4));
++#elif DEGITX_ARCH_RISCV64
++    info.arch = CpuArch::riscv64;
++    read_cpuinfo(info);
+ #else
+     info.arch = CpuArch::arm64;
+     read_cpuinfo(info);
