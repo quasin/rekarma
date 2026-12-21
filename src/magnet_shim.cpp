@@ -18,7 +18,7 @@
  * API, so this file compiles against the same headers with `private` spelled
  * `public` (see kPrivateHack below). Everything it then touches is a member
  * whose layout is fixed by the headers the library was built from — the same
- * 3.0.5 headers vendored into vendor/librats — and every access happens on the
+ * 4.0.0 headers vendored into vendor/librats — and every access happens on the
  * reactor thread through Reactor::post, which is the thread the engine itself
  * uses and the only one those members are safe on.
  *
@@ -31,25 +31,60 @@
 // spelled out instead of <bits/stdc++.h> because this file is compiled by Zig's
 // C++ driver against the bundled libc++, which has no GCC internal headers.
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <compare>
+#include <concepts>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+// libdegitx headers (librats' C++ headers include them) must be pulled in
+// before `private` is rewritten below, or the standard library headers they
+// include transitively would see the macro. Including them here, with normal
+// `private`, also guarantees their own include guards make the copies librats
+// includes later no-ops.
+#include <degitx/async/event_loop.hpp>
+#include <degitx/async/loop_thread.hpp>
+#include <degitx/async/task.hpp>
+#include <degitx/async/task_scope.hpp>
+#include <degitx/async/thread_pool.hpp>
+#include <degitx/core/error.hpp>
+#include <degitx/core/random.hpp>
+#include <degitx/core/result.hpp>
+#include <degitx/http/client.hpp>
+#include <degitx/net/address.hpp>
+#include <degitx/net/ip_address.hpp>
+#include <degitx/net/receive_buffer.hpp>
+#include <degitx/net/resolve.hpp>
+#include <degitx/net/send_buffer.hpp>
+#include <degitx/net/tcp.hpp>
 
 // Disk-side eviction: FALLOC_FL_PUNCH_HOLE frees a piece's blocks without
 // changing the file's size, and statvfs is what "cache limit auto" is computed
@@ -478,7 +513,7 @@ void dump_cache_state(rek_bt& bt) {
                 const uint32_t piece = uint32_t((uint64_t(file.offset) + uint64_t(pos)) / bt.piece_length);
                 if (bt.picker->have_piece(piece)) { ++have; continue; }
                 if (bt.picker->downloading_.find(piece) != bt.picker->downloading_.end()) { ++busy; continue; }
-                switch (bt.picker->piece_priority(piece)) {
+                switch (bt.picker->priority_[piece]) {
                     case PiecePriority::High: ++high; break;
                     case PiecePriority::Normal: ++normal; break;
                     default: ++parked; break;
@@ -571,7 +606,7 @@ void evict_to_limit(rek_bt& bt) {
                 ++seen;
                 if (bt.picker->have_piece(piece)) continue;
                 if (in_any_window(windows, piece)) continue;
-                if (bt.picker->piece_priority(piece) != PiecePriority::DontDownload) continue;
+                if (bt.picker->priority_[piece] != PiecePriority::DontDownload) continue;
                 bt.picker->downloading_.erase(piece);
                 punch_piece(bt, piece);
                 ++orphans;
@@ -971,7 +1006,19 @@ rek_bt* start_session(const char* cache_dir, uint16_t port, int enable_dht, cons
     if (enable_dht) {
         bt->dht = std::make_unique<DhtClient>(0);
         if (bt->dht->start()) {
-            bt->dht->bootstrap(DhtClient::get_default_bootstrap_nodes());
+            // 4.0.0's bootstrap takes numeric addresses only (the engine
+            // matches a reply's source verbatim); the defaults are still host
+            // names, so resolve them here the way librats' own DhtDiscovery
+            // does.
+            std::vector<Address> seeds;
+            for (const HostAddress& node : DhtClient::get_default_bootstrap_nodes()) {
+                if (node.host.empty() || node.port == 0) continue;
+                const auto ips = degitx::net::resolve_blocking(
+                    node.host, {.family = IpFamily::v4});
+                if (ips && !ips->empty())
+                    seeds.push_back(Address{ips->front(), node.port});
+            }
+            bt->dht->bootstrap(seeds);
             bt->client->set_external_dht(bt->dht.get());
         }
     }

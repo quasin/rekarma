@@ -9,11 +9,17 @@
 #     bash scripts/fetch-librats.sh aarch64-linux-gnu
 #
 # The prebuilt release archives (librats-linux-x64-*.zip) are built with the
-# CMake defaults, and RATS_SEARCH_FEATURES — the whole bittorrent stack, magnet
-# links included — is OFF by default: their rats_bt_* entry points are stubs
-# that return RATS_ERR_NOT_ENABLED. `--magnet` needs a library that really has
-# that stack, so the archive is not enough and the source build below turns the
+# CMake defaults, and RATS_BITTORRENT — the whole bittorrent stack, magnet links
+# included — is OFF by default: their rats_bt_* entry points are stubs that
+# return RATS_ERR_NOT_ENABLED. `--magnet` needs a library that really has that
+# stack, so the archive is not enough and the source build below turns the
 # option on.
+#
+# From 4.0.0 on, librats is built on libdegitx, which is a git submodule and so
+# absent from librats' source tarball. Its code is fetched separately at the
+# commit the 4.0.0 tree pins (the gitlink in the tag), and its headers and one
+# static archive per built component are vendored beside librats' own: a static
+# librats.a does not contain them, and the headers it exports include them.
 #
 # The C++ compiler is Zig's own (`zig c++ -target <triple>`), not a cross-GCC:
 # it needs no root, and it emits objects against Zig's bundled libc++, which is
@@ -29,12 +35,20 @@
 # here instead of printing a false version.
 set -euo pipefail
 
-LIBRATS_VERSION="3.0.5"
+LIBRATS_VERSION="4.0.0"
 URL="https://github.com/librats/librats/archive/refs/tags/${LIBRATS_VERSION}.tar.gz"
-SHA256="16fc743d27dc04cd9df7d47961942b984989aceccb735cb550f1dd57ce6fee68"
+SHA256="41502c494490f077b98c785d5a47a32b12672b9777f0c2c000da1e6675aaf98f"
 
-# The triples build.zig looks for; keep in sync with README/AGENTS.md.
-DEFAULT_TARGETS=(x86_64-linux-gnu aarch64-linux-gnu riscv64-linux-gnu)
+# The libdegitx submodule commit librats 4.0.0 points at (gitlink
+# external/libdegitx); a source tarball does not include it.
+LIBDEGITX_COMMIT="344dd135671aba954e47833a4e76e2a132a69524"
+LIBDEGITX_URL="https://github.com/DEgITx/libdegitx/archive/${LIBDEGITX_COMMIT}.tar.gz"
+LIBDEGITX_SHA256="8ea65c48ba8fca623fd4676445fabd8d12e8e19a59e2414976ad007ecaead0ae"
+
+# The triples build.zig looks for; keep in sync with README/AGENTS.md. riscv64
+# is not here because libdegitx (librats 4.0.0's foundation) supports x64, x86,
+# arm64 and armv7 only.
+DEFAULT_TARGETS=(x86_64-linux-gnu aarch64-linux-gnu)
 targets=("$@")
 [ ${#targets[@]} -eq 0 ] && targets=("${DEFAULT_TARGETS[@]}")
 
@@ -49,17 +63,31 @@ for tool in cmake make curl tar zig; do
     }
 done
 
-echo "Fetching $URL"
-curl -fsSL -o "$tmp_dir/librats.tar.gz" "$URL"
+fetch() {
+    local url="$1" dest="$2" want="$3"
+    echo "Fetching $url"
+    curl -fsSL -o "$dest" "$url"
+    local actual
+    actual="$(sha256sum "$dest" | awk '{print $1}')"
+    if [ "$actual" != "$want" ]; then
+        echo "sha256 mismatch for $url: expected $want, got $actual" >&2
+        exit 1
+    fi
+}
 
-actual_sha="$(sha256sum "$tmp_dir/librats.tar.gz" | awk '{print $1}')"
-if [ "$actual_sha" != "$SHA256" ]; then
-    echo "sha256 mismatch: expected $SHA256, got $actual_sha" >&2
-    exit 1
-fi
+fetch "$URL" "$tmp_dir/librats.tar.gz" "$SHA256"
+fetch "$LIBDEGITX_URL" "$tmp_dir/libdegitx.tar.gz" "$LIBDEGITX_SHA256"
 
 tar -xzf "$tmp_dir/librats.tar.gz" -C "$tmp_dir"
+tar -xzf "$tmp_dir/libdegitx.tar.gz" -C "$tmp_dir"
 src_dir="$tmp_dir/librats-${LIBRATS_VERSION}"
+degitx_dir="$tmp_dir/libdegitx-${LIBDEGITX_COMMIT}"
+
+# libdegitx's crc32 kernel is marked __attribute__((target("sse4.2"))), which
+# Clang 22 (the compiler Zig 0.17's `zig c++` ships) no longer treats as
+# implying the `crc32` feature that _mm_crc32_* requires. The x86 attribute is
+# the only one that needs the extra feature; ARM's target("crc") is fine.
+sed -i 's/target("sse4\.2")/target("sse4.2,crc32")/' "$degitx_dir/src/degitx/core/crc.cpp"
 
 for target in "${targets[@]}"; do
     echo "Building librats $LIBRATS_VERSION for $target"
@@ -71,11 +99,13 @@ for target in "${targets[@]}"; do
     printf '#!/bin/sh\nexec zig c++ -target %s "$@"\n' "$target" >"$tmp_dir/cxx-$target"
     chmod +x "$tmp_dir/cc-$target" "$tmp_dir/cxx-$target"
 
-    # Search features ON is the point of building here (magnet/bittorrent).
-    # Tests, the reference client and the examples are not part of the library
-    # we vendor. Static only: the binary must not need librats.so at runtime.
-    # -g0: `zig c++` emits debug info by default, which turns ~8 MB of archive
-    # into ~80 MB and lands in the binary.
+    # RATS_BITTORRENT is the point of building here (magnet/bittorrent);
+    # 4.0.0 split the old RATS_SEARCH_FEATURES into RATS_BITTORRENT and
+    # RATS_DHT_SPIDER and refuses the old name. Tests, the reference client and
+    # the examples are not part of the library we vendor. Static only: the
+    # binary must not need librats.so at runtime. -g0: `zig c++` emits debug info
+    # by default, which turns ~8 MB of archive into ~80 MB and lands in the
+    # binary.
     cmake -S "$src_dir" -B "$build_dir" \
         -DCMAKE_SYSTEM_NAME=Linux \
         -DCMAKE_SYSTEM_PROCESSOR="${target%%-*}" \
@@ -85,7 +115,8 @@ for target in "${targets[@]}"; do
         -DCMAKE_C_FLAGS="-g0" \
         -DCMAKE_CXX_FLAGS="-g0" \
         -DRATS_VERSION_OVERRIDE="$LIBRATS_VERSION" \
-        -DRATS_SEARCH_FEATURES=ON \
+        -DRATS_DEGITX_SOURCE_DIR="$degitx_dir" \
+        -DRATS_BITTORRENT=ON \
         -DRATS_STORAGE=ON \
         -DRATS_BUILD_TESTS=OFF \
         -DRATS_BUILD_CLIENT=OFF \
@@ -123,7 +154,11 @@ for target in "${targets[@]}"; do
     mkdir -p "$vendor_dir"
     cp -r "$tmp_dir/prefix-$target/include" "$vendor_dir/include"
     cp "$tmp_dir/prefix-$target/lib/librats.a" "$vendor_dir/librats.a"
-    echo "  vendor/librats/$target ($(du -h "$vendor_dir/librats.a" | cut -f1))"
+    # libdegitx is installed as one archive per component; copy them all so
+    # build.zig can link the ones librats references. A static librats.a only
+    # references their symbols, and its headers include degitx's.
+    cp "$tmp_dir/prefix-$target"/lib/libdegitx_*.a "$vendor_dir/"
+    echo "  vendor/librats/$target ($(du -h "$vendor_dir/librats.a" | cut -f1) + libdegitx)"
 done
 
 echo "Vendored librats $LIBRATS_VERSION for: ${targets[*]}"

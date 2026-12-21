@@ -12,16 +12,18 @@ pub fn build(b: *std.Build) void {
 
     // Both C/C++ dependencies are vendored per target triple, because a static
     // archive only links into a binary of the architecture it was compiled for:
-    //   vendor/librats/<triple>/{include,librats.a}   the engine
-    //   vendor/fuse3/<triple>/{include,libfuse3.a}    the mount
+    //   vendor/librats/<triple>/{include,librats.a,libdegitx_*.a}   the engine
+    //   vendor/fuse3/<triple>/{include,libfuse3.a}                  the mount
     // scripts/fetch-librats.sh and scripts/fetch-fuse3.sh write these; nothing
-    // under vendor/ is committed.
+    // under vendor/ is committed. librats 4.0.0 is built on libdegitx, whose
+    // static archives a static librats.a only references, never contains.
     const triple = tripleName(b, target.result);
 
     // Fail with the fix instead of a raw linker error when a target was never
     // vendored (an empty archive path would otherwise reach the linker).
     for ([_][2][]const u8{
         .{ "librats", "librats.a" },
+        .{ "librats", "libdegitx_core.a" },
         .{ "fuse3", "libfuse3.a" },
     }) |dep| {
         const archive = b.fmt("vendor/{s}/{s}/{s}", .{ dep[0], triple, dep[1] });
@@ -70,16 +72,18 @@ pub fn build(b: *std.Build) void {
 
     wireSources(b, exe, librats_include, fuse_include);
     exe.root_module.addObjectFile(librats_archive);
+    addDegitxArchives(b, exe, triple);
     exe.root_module.addObjectFile(fuse_archive);
 
     b.installArtifact(exe);
 
-    // `zig build dist` builds all three published targets into
+    // `zig build dist` builds both published targets into
     // zig-out/<triple>/rekarma in ReleaseSafe (panic messages kept, undefined
     // behaviour not exploited). Each is a separate executable, because a build
-    // graph artifact has exactly one target.
-    const dist_targets = [_][]const u8{ "x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu" };
-    const dist_step = b.step("dist", "Build rekarma for linux x86_64/aarch64/riscv64");
+    // graph artifact has exactly one target. riscv64 is missing because
+    // librats 4.0.0's libdegitx supports x64/x86/arm64/armv7 only.
+    const dist_targets = [_][]const u8{ "x86_64-linux-gnu", "aarch64-linux-gnu" };
+    const dist_step = b.step("dist", "Build rekarma for linux x86_64 and aarch64");
     for (dist_targets) |dt| {
         const dt_target = b.resolveTargetQuery(.{ .cpu_arch = dtArch(dt), .os_tag = .linux, .abi = .gnu });
         const dt_librats_include = b.path(b.fmt("vendor/librats/{s}/include", .{dt}));
@@ -108,6 +112,7 @@ pub fn build(b: *std.Build) void {
         });
         wireSources(b, dt_exe, dt_librats_include, dt_fuse_include);
         dt_exe.root_module.addObjectFile(b.path(b.fmt("vendor/librats/{s}/librats.a", .{dt})));
+        addDegitxArchives(b, dt_exe, dt);
         dt_exe.root_module.addObjectFile(b.path(b.fmt("vendor/fuse3/{s}/libfuse3.a", .{dt})));
 
         const install = b.addInstallArtifact(dt_exe, .{
@@ -188,10 +193,10 @@ fn wireSources(b: *std.Build, exe: *std.Build.Step.Compile, librats_include: std
     // metadata, piece priorities or piece reads). It is compiled by Zig's C++
     // driver for the same target and links against the same archive, so the
     // `private`-spelled-public member layout it depends on is the one the
-    // library was built from.
+    // library was built from. C++20 is librats 4.0.0's floor (libdegitx).
     m.addCSourceFile(.{
         .file = b.path("src/magnet_shim.cpp"),
-        .flags = &.{"-std=c++17"},
+        .flags = &.{"-std=c++20"},
     });
 
     // libfuse3 through one small C file: struct fuse_operations and struct stat
@@ -200,6 +205,20 @@ fn wireSources(b: *std.Build, exe: *std.Build.Step.Compile, librats_include: std
         .file = b.path("src/fuse_glue.c"),
         .flags = &.{"-std=c11"},
     });
+}
+
+/// libdegitx's static archives, which a static librats.a references but does
+/// not contain. Ordered so each archive's dependencies come after it (the
+/// linker scans left to right): librats.a is added before this, then these.
+fn addDegitxArchives(b: *std.Build, exe: *std.Build.Step.Compile, triple: []const u8) void {
+    const components = [_][]const u8{
+        "http", "url", "net", "async", "crypto", "bencode", "json", "log", "sys", "core",
+    };
+    for (components) |component| {
+        exe.root_module.addObjectFile(
+            b.path(b.fmt("vendor/librats/{s}/libdegitx_{s}.a", .{ triple, component })),
+        );
+    }
 }
 
 fn tripleName(b: *std.Build, r: std.Target) []const u8 {
@@ -212,6 +231,5 @@ fn tripleName(b: *std.Build, r: std.Target) []const u8 {
 
 fn dtArch(triple: []const u8) std.Target.Cpu.Arch {
     if (std.mem.startsWith(u8, triple, "aarch64")) return .aarch64;
-    if (std.mem.startsWith(u8, triple, "riscv64")) return .riscv64;
     return .x86_64;
 }

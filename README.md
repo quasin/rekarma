@@ -14,16 +14,21 @@ ReKarma - distributed recommendation system
 
 ### librats and libfuse3
 
-Nothing from either C dependency lives in the repository. `install.sh` builds
-both from the pinned source tarballs and installs the results under `vendor/`,
+Nothing from the C dependencies lives in the repository. `install.sh` builds
+them from the pinned source tarballs and installs the results under `vendor/`,
 which `.gitignore` excludes — one directory per target triple:
 
-    vendor/librats/<triple>/include/, librats.a   the engine   (3.0.5, sha256
-                                                                16fc743d27dc04cd9df7d47961942b984989aceccb735cb550f1dd57ce6fee68)
-    vendor/fuse3/<triple>/include/, libfuse3.a    the mount    (3.18.3, sha256
-                                                                bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee)
+    vendor/librats/<triple>/include/, librats.a, libdegitx_*.a   the engine
+        (librats 4.0.0, sha256 41502c494490f077b98c785d5a47a32b12672b9777f0c2c000da1e6675aaf98f,
+         built on libdegitx 0.1.0 at submodule commit
+         344dd135671aba954e47833a4e76e2a132a69524, sha256
+         8ea65c48ba8fca623fd4676445fabd8d12e8e19a59e2414976ad007ecaead0ae)
+    vendor/fuse3/<triple>/include/, libfuse3.a                    the mount
+        (3.18.3, sha256 bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee)
 
-`<triple>` is `x86_64-linux-gnu`, `aarch64-linux-gnu` or `riscv64-linux-gnu`.
+`<triple>` is `x86_64-linux-gnu` or `aarch64-linux-gnu`: librats 4.0.0 is built
+on libdegitx, which supports x64, x86, arm64 and armv7 only, so the riscv64
+target is gone.
 
     bash scripts/fetch-librats.sh    # after a clone, or to re-fetch/bump
     bash scripts/fetch-fuse3.sh      # the same, for the mount library
@@ -36,10 +41,10 @@ vendored.
 Both are built by Zig's own driver (`zig cc` / `zig c++ -target <triple>`), not
 by a cross toolchain: it needs no root, and it emits objects against Zig's
 bundled libc++/glibc, which is what the final link uses. That is what lets one
-tree produce all three binaries:
+tree produce both binaries:
 
     zig build                                 # host -> zig-out/bin/rekarma
-    zig build dist                            # all three -> zig-out/<triple>/rekarma
+    zig build dist                            # both -> zig-out/<triple>/rekarma
     zig build -Dtarget=aarch64-linux-gnu
 
 Requirements: `cmake`, `make`, `curl`, `tar`, plus `meson` and `ninja` for
@@ -48,14 +53,22 @@ no longer needed to build — the library is vendored — but `fusermount3` is s
 needed at run time, because that is the helper libfuse execs to mount.
 
 The engine is built from source, not from the prebuilt release archive, for one
-reason: `RATS_SEARCH_FEATURES` — the whole bittorrent stack, magnet links
-included — is off in the CMake defaults, so the release archives ship
-`rats_bt_add_magnet` and friends as stubs answering `RATS_ERR_NOT_ENABLED`.
-`--magnet` needs a library that really has that stack, so
-`scripts/fetch-librats.sh` configures the build with `-DRATS_SEARCH_FEATURES=ON
--DRATS_STORAGE=ON`.
+reason: `RATS_BITTORRENT` — the whole bittorrent stack, magnet links included —
+is off in the CMake defaults, so the release archives ship `rats_bt_add_magnet`
+and friends as stubs answering `RATS_ERR_NOT_ENABLED`. `--magnet` needs a
+library that really has that stack, so `scripts/fetch-librats.sh` configures the
+build with `-DRATS_BITTORRENT=ON -DRATS_STORAGE=ON`. (4.0.0 split the old
+`RATS_SEARCH_FEATURES` into `RATS_BITTORRENT` and `RATS_DHT_SPIDER` and refuses
+the old name.)
 
-Three things to know about the result:
+4.0.0 is built on libdegitx, which lives in librats as a git submodule and so is
+absent from its source tarball. The fetch script downloads libdegitx at the
+commit the 4.0.0 tag pins, builds librats against it, and vendors its headers and
+one archive per component next to `librats.a`. It also patches one Clang 22
+attribute in libdegitx's `crc.cpp` (`target("sse4.2")` no longer implies the
+`crc32` feature that `_mm_crc32_*` needs; Zig 0.17's C++ driver is Clang 22).
+
+Four things to know about the result:
 
 1. `cmake --install` generates `include/librats/util/features.h`, which every
    public header reaches through `rats_export.h`; the source build supplies it,
@@ -64,8 +77,11 @@ Three things to know about the result:
    `rats_version()`/`rats_version_string()`. A tarball has no `.git`, so librats
    would otherwise report the hardcoded `1.0.0.0`; the fetch script passes
    `-DRATS_VERSION_OVERRIDE=<pin>` and reads the generated `version.h` back, so
-   the binary reports the tag it was really built from (`3.0.5.0`).
-3. both archives are compiled against Zig's bundled libc++, so the executable
+   the binary reports the tag it was really built from (`4.0.0.0`).
+3. a static `librats.a` only references libdegitx, so `build.zig` links the
+   component archives listed in `vendor/librats/<triple>/` after it. Leaving out
+   or reordering that list shows up as undefined `degitx::` symbols at link time.
+4. all the archives are compiled against Zig's bundled libc++, so the executable
    links `link_libcpp` and needs no system libstdc++ — the `-Dlibstdcpp=` and
    `-Dlibgcc_s=` options are gone.
 

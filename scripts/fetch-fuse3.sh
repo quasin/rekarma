@@ -21,8 +21,9 @@ FUSE_VERSION="3.18.3"
 URL="https://github.com/libfuse/libfuse/releases/download/fuse-${FUSE_VERSION}/fuse-${FUSE_VERSION}.tar.gz"
 SHA256="bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee"
 
-# The triples build.zig looks for; keep in sync with README/AGENTS.md.
-DEFAULT_TARGETS=(x86_64-linux-gnu aarch64-linux-gnu riscv64-linux-gnu)
+# The triples build.zig looks for; keep in sync with README/AGENTS.md. riscv64
+# is absent because librats 4.0.0's libdegitx does not support it.
+DEFAULT_TARGETS=(x86_64-linux-gnu aarch64-linux-gnu)
 targets=("$@")
 [ ${#targets[@]} -eq 0 ] && targets=("${DEFAULT_TARGETS[@]}")
 
@@ -67,7 +68,7 @@ pkgconfig = '/bin/false'
 
 [host_machine]
 system = 'linux'
-cpu_family = '$(case "$arch" in x86_64) echo x86_64;; aarch64) echo aarch64;; riscv64) echo riscv64;; esac)'
+cpu_family = '$(case "$arch" in x86_64) echo x86_64;; aarch64) echo aarch64;; esac)'
 cpu = '$arch'
 endian = 'little'
 EOF
